@@ -1,0 +1,92 @@
+{
+  description = "Dab into music";
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    flake-utils.url = "github:numtide/flake-utils";
+    treefmt-nix = {
+      url = "github:numtide/treefmt-nix";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    fenix = {
+      url = "github:nix-community/fenix";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    crane = {
+      url = "github:ipetkov/crane";
+    };
+  };
+  outputs = {
+    self,
+    nixpkgs,
+    fenix,
+    flake-utils,
+    crane,
+    treefmt-nix,
+    ...
+  }: let
+    meta =
+      builtins.fromTOML (builtins.readFile ./Cargo.toml);
+  in
+    flake-utils.lib.eachDefaultSystem (system: let
+      overlays = [fenix.overlays.default];
+      pkgs = import nixpkgs {
+        inherit system overlays;
+      };
+      craneLib = crane.mkLib pkgs;
+
+      unfilteredRoot = ./.;
+      src = pkgs.lib.fileset.toSource {
+        root = unfilteredRoot;
+        fileset = pkgs.lib.fileset.unions [
+          (craneLib.fileset.commonCargoSources unfilteredRoot)
+        ];
+      };
+
+      # runtime deps
+      buildInputs = [];
+      # Build deps
+      nativeBuildInputs = with pkgs; [
+        mold
+        sccache
+      ];
+      commonArgs = {
+        inherit src buildInputs nativeBuildInputs;
+        strictDeps = true;
+        SCCACHE_DIR = "/tmp/sccache"; # not using nix build for dev, fine with cache miss.
+      };
+
+      cargoArtifacts = craneLib.buildDepsOnly commonArgs;
+
+      treefmt = treefmt-nix.lib.evalModule pkgs {
+        projectRootFile = "flake.nix";
+        programs = {
+          alejandra.enable = true;
+          taplo.enable = true;
+          rustfmt.enable = true;
+          just.enable = true;
+        };
+      };
+
+      formatter = treefmt.config.build.wrapper;
+    in {
+      inherit formatter;
+
+      packages = import ./nix/packages.nix {
+        inherit meta pkgs craneLib commonArgs cargoArtifacts;
+      };
+
+      checks = import ./nix/checks.nix {
+        inherit
+          craneLib
+          commonArgs
+          cargoArtifacts
+          formatter
+          ;
+      };
+
+      devShells = import ./nix/devshell.nix {
+        inherit pkgs;
+        inherit (commonArgs) buildInputs nativeBuildInputs;
+      };
+    });
+}
