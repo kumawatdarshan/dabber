@@ -1,4 +1,3 @@
-use serde::Deserialize;
 use thiserror::Error;
 
 #[derive(Error, Debug)]
@@ -14,18 +13,4 @@ pub enum SearchError {
 
     #[error("{0}")]
     InvalidRequest(String),
-}
-
-#[derive(Deserialize)]
-pub struct ApiErrorResponse {
-    error: Option<String>,
-    message: Option<String>,
-}
-
-impl ApiErrorResponse {
-    pub fn into_message(self) -> String {
-        self.message
-            .or(self.error)
-            .unwrap_or_else(|| "Unknown error".to_string())
-    }
 }

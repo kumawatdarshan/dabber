@@ -58,7 +58,7 @@ impl TableDrawable for Album {
     fn as_row(&self) -> Vec<Cell> {
         let year = self.release_date.split('-').next().unwrap_or("N/A");
         vec![
-            Cell::new(&self.id),
+            Cell::new(self.id.clone().unwrap_or_default()),
             Cell::new(&self.title),
             Cell::new(&self.artist),
             Cell::new(year),
@@ -111,7 +111,7 @@ impl SearchOutput {
         match self {
             Self::Tracks(tracks) => render_table(tracks),
             Self::Albums(albums) => render_table(albums),
-            Self::Artists(disco) => {
+            Self::Artist(disco) => {
                 draw_artist(&disco.artist);
 
                 let mut albums: Vec<Album> = disco.albums.clone();

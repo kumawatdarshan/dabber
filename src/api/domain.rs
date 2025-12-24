@@ -13,7 +13,6 @@ pub struct AudioQuality {
 #[derive(Debug, Deserialize, Clone)]
 pub struct Label {
     pub name: String,
-    pub id: u64,
     pub albums_count: u32,
     pub supplier_id: u32,
     pub slug: String,
@@ -83,13 +82,17 @@ pub struct Track {
 #[derive(Debug, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct Album {
-    pub id: String,
+    pub id: Option<String>,
     pub title: String,
     pub artist: String,
     pub release_date: String,
     pub genre: String,
     pub track_count: u32,
     pub audio_quality: AudioQuality,
+
+    // Only for /album endpoint
+    pub duration: Option<u32>,
+    pub tracks: Option<Vec<Track>>,
 }
 
 #[derive(Debug, Deserialize, Clone, Default)]

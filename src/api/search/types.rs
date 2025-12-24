@@ -17,7 +17,7 @@ pub enum SearchType {
 pub enum SearchOutput {
     Tracks(Vec<Track>),
     Albums(Vec<Album>),
-    Artists(Discography),
+    Artist(Discography),
     All {
         tracks: Vec<Track>,
         albums: Vec<Album>,

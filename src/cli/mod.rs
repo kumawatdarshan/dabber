@@ -15,6 +15,12 @@ pub enum Command {
     Login,
     Whoami,
     Search(SearchCommand),
+    Album(AlbumCommand),
+}
+
+#[derive(Parser)]
+pub struct AlbumCommand {
+    pub id: String,
 }
 
 #[derive(Parser)]
