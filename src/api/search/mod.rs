@@ -1,103 +1,138 @@
-mod prettyprint;
-pub mod schema;
+mod display;
+pub mod errors;
+pub mod types;
 
+use serde::Deserialize;
+
+use crate::api::domain::{Album, Pagination, Track};
+use crate::api::search::types::SearchType;
 use crate::api::{
-    auth::{AuthClient, LoggedIn},
-    search::schema::{MusicSearchResponse, RawSearchResponse, SearchType, Searchable},
-}; // Removed LoggedIn restriction if possible
-use derive_builder::Builder;
-use reqwest::Method;
-use thiserror::Error;
+    domain::Discography,
+    search::{
+        errors::{ApiErrorResponse, SearchError},
+        types::SearchOutput,
+    },
+};
 
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
-
-#[derive(Error, Debug)]
-pub enum SearchError {
-    #[error("Request failed: {0}")]
-    Request(#[from] reqwest::Error),
-
-    #[error("API Error {status}: {message}")]
-    ApiError { status: u16, message: String },
+#[derive(Debug, Deserialize)]
+struct RawSearchResponse {
+    albums: Option<Vec<Album>>,
+    tracks: Option<Vec<Track>>,
+    #[serde(default)]
+    pagination: Pagination,
 }
 
-// Helper struct for API error responses
-#[derive(Deserialize)]
-struct ErrorResponse {
-    error: Option<String>,
-    message: Option<String>,
+pub struct SearchClient {
+    pub base_url: String,
+    pub http_client: reqwest::Client,
 }
 
-#[derive(Debug, Serialize, Builder, Default, Clone)]
-#[builder(setter(into, strip_option), default)]
-pub struct SearchParams {
-    /// Search query (Required)
-    #[serde(rename = "q")]
-    pub query: String,
-
-    /// Type of content to search for
-    #[serde(rename = "type")]
-    #[serde(skip_serializing_if = "Option::is_none")] // Add this
-    pub search_type: Option<SearchType>,
-
-    /// Number of results (1-50)
-    #[serde(skip_serializing_if = "Option::is_none")] // Add this
-    pub limit: Option<u8>,
-}
-
-// Assuming AuthClient is generic over State, or you can use AuthClient<LoggedIn>
-impl AuthClient<LoggedIn> {
-    pub async fn search<T: Searchable>(
+impl SearchClient {
+    pub async fn search(
         &self,
-        params: &SearchParams,
-    ) -> Result<MusicSearchResponse<T>, SearchError> {
+        query: &str,
+        search_type: SearchType,
+    ) -> Result<SearchOutput, SearchError> {
+        match search_type {
+            SearchType::Track => {
+                let response = self.call_search_api(query, "track").await?;
+                let tracks = response.tracks.ok_or(SearchError::MissingData)?;
+                Ok(SearchOutput::Tracks(tracks))
+            }
+
+            SearchType::Album => {
+                let response = self.call_search_api(query, "album").await?;
+                let albums = response.albums.ok_or(SearchError::MissingData)?;
+                Ok(SearchOutput::Albums(albums))
+            }
+
+            SearchType::Artist => {
+                let response = self.call_search_api(query, "track").await?;
+                let tracks = response.tracks.ok_or(SearchError::MissingData)?;
+
+                let artist_id = tracks
+                    .first()
+                    .map(|t| t.artist_id)
+                    .ok_or(SearchError::MissingData)?;
+
+                let discography = self.call_discography_api(artist_id).await?;
+                Ok(SearchOutput::Artists(discography))
+            }
+
+            SearchType::All => {
+                let track_response = self.call_search_api(query, "track").await?;
+                let tracks = track_response.tracks.ok_or(SearchError::MissingData)?;
+
+                let artist_id = tracks
+                    .first()
+                    .map(|t| t.artist_id)
+                    .ok_or(SearchError::MissingData)?;
+
+                let discography = self.call_discography_api(artist_id).await?;
+
+                let album_response = self.call_search_api(query, "album").await?;
+                let albums = album_response.albums.ok_or(SearchError::MissingData)?;
+
+                Ok(SearchOutput::All {
+                    tracks,
+                    albums,
+                    discography,
+                })
+            }
+        }
+    }
+
+    async fn call_search_api(
+        &self,
+        query: &str,
+        search_type: &str,
+    ) -> Result<RawSearchResponse, SearchError> {
         let url = format!("{}/api/search", self.base_url);
 
-        // We clone params to ensure the 'type' param matches the Generic T.
-        // This prevents calling search::<Track> while requesting "type=album".
-        let mut strict_params = params.clone();
-        // Assuming SearchParams has a public field or setter for type
-        // If not, you might need to use your Builder here.
-        strict_params.search_type = Some(T::search_type());
+        let params = vec![("q", query.to_string()), ("type", search_type.to_string())];
 
-        let res = self
-            .client
-            .request(Method::GET, &url)
-            .query(&strict_params)
+        let response = self.http_client.get(&url).query(&params).send().await?;
+
+        self.handle_response(response).await
+    }
+
+    async fn call_discography_api(&self, artist_id: u64) -> Result<Discography, SearchError> {
+        let url = format!("{}/api/discography", self.base_url);
+
+        let response = self
+            .http_client
+            .get(&url)
+            .query(&[("artistId", artist_id)])
             .send()
             .await?;
 
-        let status = res.status();
+        self.handle_response(response).await
+    }
 
-        if status.is_success() {
-            // 1. Deserialize into the loose Raw structure
-            let raw = res.json::<RawSearchResponse>().await?;
-            let pagination = raw.pagination;
+    async fn handle_response<T: serde::de::DeserializeOwned>(
+        &self,
+        response: reqwest::Response,
+    ) -> Result<T, SearchError> {
+        let status = response.status();
+        let body = response.text().await?; // consume ONCE
 
-            // 2. Extract the data based on T (Track or Album)
-            let items = T::from_raw(raw).ok_or_else(|| SearchError::ApiError {
-                status: 200, // It was a 200 OK, but data was missing
-                message: "API returned success but missing expected data field".to_string(),
-            })?;
+        if !status.is_success() {
+            let message = serde_json::from_str::<ApiErrorResponse>(&body)
+                .map(|e| e.into_message())
+                .unwrap_or_else(|_| body);
 
-            // 3. Return the strict Typed response
-            Ok(MusicSearchResponse { items, pagination })
-        } else {
-            // Error handling remains the same...
-            let message = res
-                .json::<ErrorResponse>()
-                .await
-                .map(|e| {
-                    e.message
-                        .or(e.error)
-                        .unwrap_or_else(|| "Unknown error".to_string())
-                })
-                .unwrap_or_else(|_| "Could not parse error response".to_string());
-
-            Err(SearchError::ApiError {
+            return Err(SearchError::ApiError {
                 status: status.as_u16(),
                 message,
-            })
+            });
         }
+
+        serde_json::from_str::<T>(&body).map_err(|err| {
+            eprintln!("Deserialization failed.");
+            eprintln!("Body:\n{}", body);
+            eprintln!("Error: {}", err);
+
+            SearchError::InvalidRequest(format!("Failed to deserialize response: {}", err))
+        })
     }
 }

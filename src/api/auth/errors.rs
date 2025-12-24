@@ -6,8 +6,8 @@ pub enum SessionStoreError {
     Io(#[from] std::io::Error),
     #[error("Failed to parse/serialize cookie data")]
     Serialization(#[from] serde_json::Error),
-    #[error("Unexpected error in session store: {0}")]
-    Unknown(String),
+    // #[error("Unexpected error in session store: {0}")]
+    // Unknown(String),
 }
 
 #[derive(Error, Debug)]

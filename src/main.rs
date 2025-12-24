@@ -3,7 +3,6 @@ mod cli;
 
 use crate::api::auth::{AuthClient, storage::FileSessionStore};
 use crate::cli::Cli;
-use crate::cli::parser::parser;
 use anyhow::{Context, Result};
 use clap::Parser;
 use directories::ProjectDirs;
@@ -28,7 +27,5 @@ async fn main() -> Result<()> {
     // 3. Parse Args
     let cli = Cli::parse();
 
-    parser(cli, client).await?;
-
-    Ok(())
+    crate::cli::parser::parser(cli, client).await
 }
